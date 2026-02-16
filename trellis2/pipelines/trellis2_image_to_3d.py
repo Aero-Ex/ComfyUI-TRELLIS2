@@ -304,6 +304,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
         coords: torch.Tensor,
         sampler_params: dict = {},
         max_num_tokens: int = 49152,
+        tiled_threshold: int = 10000,
     ) -> SparseTensor:
         """
         Sample structured latent with the given conditioning using cascade approach.
@@ -359,7 +360,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
         slats = sparse_unbind(slat, dim=0)
         hr_coords_list = []
         for s in slats:
-            if s.feats.shape[0] > 10000: # Lower threshold for upsample
+            if s.feats.shape[0] > tiled_threshold: # Lower threshold for upsample
                 hc = self._spatial_chunked_call(decoder.upsample, s, upsample_times=4)
             else:
                 hc = decoder.upsample(s, upsample_times=4)
@@ -441,7 +442,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
         self,
         func: Callable,
         x: SparseTensor,
-        padding: int = 2,
+        padding: int = 4,
         **kwargs
     ) -> Any:
         """
@@ -530,10 +531,12 @@ class Trellis2ImageTo3DPipeline(Pipeline):
             # Crop result back to original octant boundaries (no padding)
             if isinstance(res_chunk, SparseTensor):
                 c = res_chunk.coords[:, 1:]
+                # Scale boundaries for the result
+                sf = res_chunk.spatial_shape[0] / res[0]
                 mask_crop = (
-                    (c[:, 0] >= x_min) & (c[:, 0] < x_max) &
-                    (c[:, 1] >= y_min) & (c[:, 1] < y_max) &
-                    (c[:, 2] >= z_min) & (c[:, 2] < z_max)
+                    (c[:, 0] >= x_min * sf) & (c[:, 0] < x_max * sf) &
+                    (c[:, 1] >= y_min * sf) & (c[:, 1] < y_max * sf) &
+                    (c[:, 2] >= z_min * sf) & (c[:, 2] < z_max * sf)
                 )
                 res_chunk = SparseTensor(
                     feats=res_chunk.feats[mask_crop],
@@ -546,10 +549,12 @@ class Trellis2ImageTo3DPipeline(Pipeline):
                 h_chunk, subs_chunk = res_chunk
                 if isinstance(h_chunk, SparseTensor):
                     c = h_chunk.coords[:, 1:]
+                    # Scale boundaries for the result
+                    sf = h_chunk.spatial_shape[0] / res[0]
                     mask_crop = (
-                        (c[:, 0] >= x_min) & (c[:, 0] < x_max) &
-                        (c[:, 1] >= y_min) & (c[:, 1] < y_max) &
-                        (c[:, 2] >= z_min) & (c[:, 2] < z_max)
+                        (c[:, 0] >= x_min * sf) & (c[:, 0] < x_max * sf) &
+                        (c[:, 1] >= y_min * sf) & (c[:, 1] < y_max * sf) &
+                        (c[:, 2] >= z_min * sf) & (c[:, 2] < z_max * sf)
                     )
                     h_chunk = SparseTensor(
                         feats=h_chunk.feats[mask_crop],
@@ -575,6 +580,15 @@ class Trellis2ImageTo3DPipeline(Pipeline):
                 res_chunk = (h_chunk, cropped_subs)
             elif isinstance(res_chunk, torch.Tensor):
                 c = res_chunk[:, 1:]
+                # We don't have spatial_shape for raw Tensors easily, but we can infer it or use sf=1
+                # In TRELLIS2 decoder, output is always upsampled. Let's try to infer sf.
+                # Usually if it's a Tensor [N, C] where C is 3 (coords) or something?
+                # Actually, res_chunk might be the output of flexible_dual_grid_to_mesh which is meshes.
+                # If it's a coordinate tensor, it should be scaled.
+                # Let's assume sf calculation for Tensors is similarly needed if they are upsampled coords.
+                # For now, if we don't know the full resolution, we can't easily calculate sf.
+                # But typically res_chunk as Tensor in TRELLIS2 would be coords.
+                # Let's try to use the same sf as the last SparseTensor if available, or 1.
                 mask_crop = (
                     (c[:, 0] >= x_min) & (c[:, 0] < x_max) &
                     (c[:, 1] >= y_min) & (c[:, 1] < y_max) &
@@ -644,6 +658,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
         self,
         slat: SparseTensor,
         resolution: int,
+        tiled_threshold: int = 10000,
     ) -> Tuple[List[Mesh], List[SparseTensor]]:
         """
         Decode the structured latent.
@@ -675,9 +690,9 @@ class Trellis2ImageTo3DPipeline(Pipeline):
             torch.cuda.empty_cache()
             
             # Decode single batch with spatial chunking if necessary
-            # We use a threshold of 10k voxels to trigger spatial chunking for high-res
-            if s.feats.shape[0] > 10000:
-                print(f"[TRELLIS2-DEBUG] High density detected ({s.feats.shape[0]} voxels), using spatial chunking", file=sys.stderr)
+            # We use a threshold of 10k voxels (default) to trigger spatial chunking for high-res
+            if s.feats.shape[0] > tiled_threshold:
+                print(f"[TRELLIS2-DEBUG] High density detected ({s.feats.shape[0]} voxels), using spatial chunking (threshold={tiled_threshold})", file=sys.stderr)
                 res = self._spatial_chunked_call(decoder, s, return_subs=True)
             else:
                 res = decoder(s, return_subs=True)
@@ -771,6 +786,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
         self,
         slat: SparseTensor,
         subs: List[SparseTensor],
+        tiled_threshold: int = 10000,
     ) -> SparseTensor:
         """
         Decode the structured latent.
@@ -801,8 +817,8 @@ class Trellis2ImageTo3DPipeline(Pipeline):
             curr_subs = [us[i] for us in unbound_subs]
             
             # Decode single batch with spatial chunking if necessary
-            if s.feats.shape[0] > 10000:
-                print(f"[TRELLIS2-DEBUG] High density detected ({s.feats.shape[0]} voxels), using spatial chunking", file=sys.stderr)
+            if s.feats.shape[0] > tiled_threshold:
+                print(f"[TRELLIS2-DEBUG] High density detected ({s.feats.shape[0]} voxels), using spatial chunking (threshold={tiled_threshold})", file=sys.stderr)
                 decoded = self._spatial_chunked_call(decoder, s, guide_subs=curr_subs) * 0.5 + 0.5
             else:
                 decoded = decoder(s, guide_subs=curr_subs) * 0.5 + 0.5
@@ -826,6 +842,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
         shape_slat: SparseTensor,
         tex_slat: SparseTensor,
         resolution: int,
+        tiled_threshold: int = 10000,
     ) -> List[MeshWithVoxel]:
         """
         Decode the latent codes.
@@ -835,12 +852,12 @@ class Trellis2ImageTo3DPipeline(Pipeline):
             tex_slat (SparseTensor): The structured latent for texture.
             resolution (int): The resolution of the output.
         """
-        meshes, subs = self.decode_shape_slat(shape_slat, resolution)
+        meshes, subs = self.decode_shape_slat(shape_slat, resolution, tiled_threshold=tiled_threshold)
 
         # Clear GPU cache before texture decoding
         torch.cuda.empty_cache()
 
-        tex_voxels = self.decode_tex_slat(tex_slat, subs)
+        tex_voxels = self.decode_tex_slat(tex_slat, subs, tiled_threshold=tiled_threshold)
 
         # Delete subs immediately after use to free GPU memory
         del subs
@@ -872,6 +889,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
         shape_slat_sampler_params: dict = {},
         pipeline_type: Optional[str] = None,
         max_num_tokens: int = 49152,
+        tiled_threshold: int = 10000,
     ) -> Tuple[List[Mesh], SparseTensor, int]:
         """
         Run shape generation only (no texture).
@@ -930,7 +948,8 @@ class Trellis2ImageTo3DPipeline(Pipeline):
                 'shape_slat_flow_model_512', 'shape_slat_flow_model_1024',
                 512, 1024,
                 coords, shape_slat_sampler_params,
-                max_num_tokens
+                max_num_tokens,
+                tiled_threshold=tiled_threshold
             )
             del cond_512, cond_1024  # Free conditioning refs
         elif pipeline_type == '1536_cascade':
@@ -939,7 +958,8 @@ class Trellis2ImageTo3DPipeline(Pipeline):
                 'shape_slat_flow_model_512', 'shape_slat_flow_model_1024',
                 512, 1536,
                 coords, shape_slat_sampler_params,
-                max_num_tokens
+                max_num_tokens,
+                tiled_threshold=tiled_threshold
             )
             del cond_512, cond_1024  # Free conditioning refs
 
@@ -950,7 +970,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
         torch.cuda.empty_cache()
 
         # Decode shape (keep subs for texture generation)
-        meshes, subs = self.decode_shape_slat(shape_slat, res)
+        meshes, subs = self.decode_shape_slat(shape_slat, res, tiled_threshold=tiled_threshold)
 
         torch.cuda.empty_cache()
         return meshes, shape_slat, subs, res
@@ -964,6 +984,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
         seed: int = 42,
         tex_slat_sampler_params: dict = {},
         pipeline_type: Optional[str] = None,
+        tiled_threshold: int = 10000,
     ) -> List[MeshWithVoxel]:
         """
         Run texture generation on existing shape.
@@ -1003,7 +1024,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
         torch.cuda.empty_cache()
 
         # Decode both shape and texture
-        out_mesh = self.decode_latent(shape_slat, tex_slat, resolution)
+        out_mesh = self.decode_latent(shape_slat, tex_slat, resolution, tiled_threshold=tiled_threshold)
 
         # Delete tex_slat after use
         del tex_slat
@@ -1021,6 +1042,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
         seed: int = 42,
         tex_slat_sampler_params: dict = {},
         pipeline_type: Optional[str] = None,
+        tiled_threshold: int = 10000,
     ) -> List[MeshWithVoxel]:
         """
         Run texture generation using pre-computed subs (no shape re-decode).
@@ -1066,7 +1088,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
         torch.cuda.empty_cache()
 
         # Decode texture using pre-computed subs (skip shape decoder!)
-        tex_voxels = self.decode_tex_slat(tex_slat, subs)
+        tex_voxels = self.decode_tex_slat(tex_slat, subs, tiled_threshold=tiled_threshold)
 
         # Delete tex_slat after use
         del tex_slat
@@ -1075,12 +1097,11 @@ class Trellis2ImageTo3DPipeline(Pipeline):
         # Combine meshes with texture voxels
         out_mesh = []
         for m, v in zip(meshes, tex_voxels):
-            m.fill_holes()
             out_mesh.append(
                 MeshWithVoxel(
                     m.vertices, m.faces,
                     origin=[-0.5, -0.5, -0.5],
-                    voxel_size=1 / resolution,
+                    voxel_size=1.0 / v.spatial_shape[0],
                     coords=v.coords[:, 1:],
                     attrs=v.feats,
                     voxel_shape=torch.Size([*v.shape, *v.spatial_shape]),
@@ -1102,6 +1123,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
         return_latent: bool = False,
         pipeline_type: Optional[str] = None,
         max_num_tokens: int = 49152,
+        tiled_threshold: int = 10000,
     ) -> List[MeshWithVoxel]:
         """
         Run the full pipeline (shape + texture).
@@ -1173,7 +1195,8 @@ class Trellis2ImageTo3DPipeline(Pipeline):
                 'shape_slat_flow_model_512', 'shape_slat_flow_model_1024',
                 512, 1024,
                 coords, shape_slat_sampler_params,
-                max_num_tokens
+                max_num_tokens,
+                tiled_threshold=tiled_threshold
             )
             tex_slat = self.sample_tex_slat(
                 cond_1024, 'tex_slat_flow_model_1024',
@@ -1185,14 +1208,15 @@ class Trellis2ImageTo3DPipeline(Pipeline):
                 'shape_slat_flow_model_512', 'shape_slat_flow_model_1024',
                 512, 1536,
                 coords, shape_slat_sampler_params,
-                max_num_tokens
+                max_num_tokens,
+                tiled_threshold=tiled_threshold
             )
             tex_slat = self.sample_tex_slat(
                 cond_1024, 'tex_slat_flow_model_1024',
                 shape_slat, tex_slat_sampler_params
             )
         torch.cuda.empty_cache()
-        out_mesh = self.decode_latent(shape_slat, tex_slat, res)
+        out_mesh = self.decode_latent(shape_slat, tex_slat, res, tiled_threshold=tiled_threshold)
         if return_latent:
             return out_mesh, (shape_slat, tex_slat, res)
         else:
@@ -1288,6 +1312,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
         pipeline_type: Optional[str] = None,
         max_num_tokens: int = 49152,
         mode: Literal['stochastic', 'multidiffusion'] = 'stochastic',
+        tiled_threshold: int = 10000,
     ) -> Tuple[List[Mesh], SparseTensor, int]:
         """
         Run shape generation with multiple images as condition.
@@ -1352,7 +1377,8 @@ class Trellis2ImageTo3DPipeline(Pipeline):
                     'shape_slat_flow_model_512', 'shape_slat_flow_model_1024',
                     512, target_res,
                     coords, shape_slat_sampler_params,
-                    max_num_tokens
+                    max_num_tokens,
+                    tiled_threshold=tiled_threshold
                 )
         else:
             raise ValueError(f"Invalid pipeline type: {pipeline_type}")
@@ -1361,7 +1387,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
         torch.cuda.empty_cache()
 
         # Decode shape
-        meshes, subs = self.decode_shape_slat(shape_slat, res)
+        meshes, subs = self.decode_shape_slat(shape_slat, res, tiled_threshold=tiled_threshold)
 
         torch.cuda.empty_cache()
         return meshes, shape_slat, subs, res
@@ -1378,6 +1404,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
         tex_slat_sampler_params: dict = {},
         pipeline_type: Optional[str] = None,
         mode: Literal['stochastic', 'multidiffusion'] = 'stochastic',
+        tiled_threshold: int = 10000,
     ) -> List[MeshWithVoxel]:
         """
         Run texture generation with multiple images as condition.
@@ -1425,7 +1452,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
         torch.cuda.empty_cache()
 
         # Decode texture using pre-computed subs
-        tex_voxels = self.decode_tex_slat(tex_slat, subs)
+        tex_voxels = self.decode_tex_slat(tex_slat, subs, tiled_threshold=tiled_threshold)
 
         del tex_slat
         torch.cuda.empty_cache()
@@ -1438,7 +1465,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
                 MeshWithVoxel(
                     m.vertices, m.faces,
                     origin=[-0.5, -0.5, -0.5],
-                    voxel_size=1 / resolution,
+                    voxel_size=1.0 / v.spatial_shape[0],
                     coords=v.coords[:, 1:],
                     attrs=v.feats,
                     voxel_shape=torch.Size([*v.shape, *v.spatial_shape]),

@@ -13,7 +13,7 @@ pytorch_version = "auto"   # 2.8.0 for cu128, 2.4.0 for cu124
     [trellis2.cuda]
     # CUDA extensions - resolved automatically by comfy-env
     nvdiffrast = "0.4.0"
-    flex_gemm = "0.0.1"
+    flex_gemm = "1.0.0"
     cumesh = "0.0.1"
     o_voxel = "0.0.1"
     nvdiffrec_render = "0.0.1"

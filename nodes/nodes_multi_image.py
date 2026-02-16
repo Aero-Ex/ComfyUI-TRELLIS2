@@ -17,11 +17,11 @@ class Trellis2MultiImageConditioning:
     def INPUT_TYPES(s):
         return {
             "required": {
-                "model_config": ("TRELLIS2_MODEL_CONFIG",),
-                "images": ("IMAGE",),  # Batched images [N, H, W, C]
-                "masks": ("MASK",),    # Batched masks [N, H, W]
-                "include_1024": ("BOOLEAN", {"default": True}),
-                "background_color": (["black", "gray", "white"], {"default": "black"}),
+                "model_config": ("TRELLIS2_MODEL_CONFIG", {"tooltip": "Model settings from Load TRELLIS.2 Models."}),
+                "images": ("IMAGE", {"tooltip": "Batched images of the same object from different angles."}),
+                "masks": ("MASK", {"tooltip": "Batched masks for the input images."}),
+                "include_1024": ("BOOLEAN", {"default": True, "tooltip": "Pre-compute features for high-res modes."}),
+                "background_color": (["black", "gray", "white"], {"default": "black", "tooltip": "Fills background for the multi-view batch."}),
             },
         }
 
@@ -30,16 +30,14 @@ class Trellis2MultiImageConditioning:
     FUNCTION = "get_conditioning"
     CATEGORY = "TRELLIS2"
     DESCRIPTION = """
-Extract conditioning features from multiple images for multi-view 3D generation.
+Extract semantic features from multiple images of the same object to improve 3D consistency.
 
-Use this node when you have multiple reference images of the same object from
-different angles. The conditioning will be used by Multi-Image to Shape/Texture nodes.
-
-Inputs:
-- images: Batch of images (use Image Batch node to combine)
-- masks: Batch of masks (use Mask Batch node to combine)
-
-Supports 2-8 images for best results.
+Parameters:
+- model_config: Connection to "Load TRELLIS.2 Models" node.
+- images: A batch of images of the same object from different angles.
+- masks: A batch of masks corresponding to the input images.
+- include_1024: Pre-computes features for the 1024/1536 resolution modes. 
+- background_color: Color to fill the background. Black is recommended.
 """
 
     def get_conditioning(self, model_config, images, masks, include_1024=True, background_color="black"):
@@ -67,19 +65,22 @@ class Trellis2MultiImageToShape:
     def INPUT_TYPES(s):
         return {
             "required": {
-                "model_config": ("TRELLIS2_MODEL_CONFIG",),
-                "conditioning": ("TRELLIS2_MULTI_CONDITIONING",),
+                "model_config": ("TRELLIS2_MODEL_CONFIG", {"tooltip": "Model settings from Load TRELLIS.2 Models."}),
+                "conditioning": ("TRELLIS2_MULTI_CONDITIONING", {"tooltip": "Features from Multi-Image Conditioning node."}),
             },
             "optional": {
                 "mode": (["stochastic", "multidiffusion"], {
                     "default": "stochastic",
+                    "tooltip": "stochastic: Randomly picks 1 angle per step (Fast). multidiffusion: Blends all angles (High Quality/Slow)."
                 }),
-                "seed": ("INT", {"default": 0, "min": 0, "max": 2**31 - 1}),
-                "ss_guidance_strength": ("FLOAT", {"default": 7.5, "min": 1.0, "max": 20.0, "step": 0.1}),
-                "ss_sampling_steps": ("INT", {"default": 12, "min": 1, "max": 50, "step": 1}),
-                "shape_guidance_strength": ("FLOAT", {"default": 7.5, "min": 1.0, "max": 20.0, "step": 0.1}),
-                "shape_sampling_steps": ("INT", {"default": 12, "min": 1, "max": 50, "step": 1}),
-                "max_tokens": ("INT", {"default": 49152, "min": 16384, "max": 65536, "step": 4096}),
+                "seed": ("INT", {"default": 0, "min": 0, "max": 2**31 - 1, "tooltip": "Random seed for 3D variation."}),
+                "ss_guidance_strength": ("FLOAT", {"default": 7.5, "min": 1.0, "max": 20.0, "step": 0.1, "tooltip": "CFG Scale for point cloud generation."}),
+                "ss_sampling_steps": ("INT", {"default": 12, "min": 1, "max": 50, "step": 1, "tooltip": "Sampling steps for point cloud."}),
+                "shape_guidance_strength": ("FLOAT", {"default": 7.5, "min": 1.0, "max": 20.0, "step": 0.1, "tooltip": "CFG Scale for SLat stage."}),
+                "shape_sampling_steps": ("INT", {"default": 12, "min": 1, "max": 50, "step": 1, "tooltip": "Sampling steps for SLat stage."}),
+                "max_tokens": ("INT", {"default": 49152, "min": 16384, "max": 65536, "step": 4096, "tooltip": "Limit token count (prevents OOM)."}),
+                "tiled_decoding": ("BOOLEAN", {"default": True, "tooltip": "Decode in spatial chunks to save VRAM. Highly recommended for 8GB/12GB cards."}),
+                "tiled_decoding_threshold": ("INT", {"default": 10000, "min": 1024, "max": 100000, "step": 1024, "tooltip": "Tiling start point. Smaller = safer, slower."}),
             }
         }
 
@@ -88,13 +89,20 @@ class Trellis2MultiImageToShape:
     FUNCTION = "generate"
     CATEGORY = "TRELLIS2"
     DESCRIPTION = """
-Generate 3D shape from multiple conditioning images.
+Generate 3D shape geometry combining information from multiple reference images.
 
-Modes:
-- stochastic: Uses a different image at each sampling step (faster, same VRAM)
-- multidiffusion: Averages predictions from all images per step (highest quality, N× slower)
-
-The model will incorporate features from all input views for more complete geometry.
+Parameters:
+- model_config: Connection to "Load TRELLIS.2 Models" node.
+- conditioning: Features from "Multi-Image Conditioning" node.
+- mode:
+    * stochastic: Randomly selects an image for each sampling step. Fast and uses standard memory.
+    * multidiffusion: Calculates guidance from ALL images simultaneously. Higher quality and consistency, but multiplication of processing time.
+- seed: Random seed for 3D variation.
+- ss_*: Sparse structure (point cloud) sampling settings.
+- shape_*: Shape latent sampling settings.
+- max_tokens: Complexity limit for generation.
+- tiled_decoding: Process Mesh Conversion in chunks to save VRAM.
+- tiled_decoding_threshold: Minimum density to trigger tiling.
 """
 
     def generate(
@@ -108,6 +116,8 @@ The model will incorporate features from all input views for more complete geome
         shape_guidance_strength=7.5,
         shape_sampling_steps=12,
         max_tokens=49152,
+        tiled_decoding=True,
+        tiled_decoding_threshold=10000,
     ):
         import trimesh as Trimesh
         try:
@@ -125,6 +135,7 @@ The model will incorporate features from all input views for more complete geome
             shape_guidance_strength=shape_guidance_strength,
             shape_sampling_steps=shape_sampling_steps,
             max_num_tokens=max_tokens,
+            tiled_threshold=tiled_decoding_threshold if tiled_decoding else 500000,
         )
 
         # Create trimesh from vertices/faces
@@ -145,17 +156,21 @@ class Trellis2MultiImageToTexturedMesh:
     def INPUT_TYPES(s):
         return {
             "required": {
-                "model_config": ("TRELLIS2_MODEL_CONFIG",),
-                "conditioning": ("TRELLIS2_MULTI_CONDITIONING",),
-                "shape_result": ("TRELLIS2_SHAPE_RESULT",),
+                "model_config": ("TRELLIS2_MODEL_CONFIG", {"tooltip": "Model settings from Load TRELLIS.2 Models."}),
+                "conditioning": ("TRELLIS2_MULTI_CONDITIONING", {"tooltip": "Features from Multi-Image Conditioning node."}),
+                "shape_result": ("TRELLIS2_SHAPE_RESULT", {"tooltip": "Geometry from Multi-Image to Shape node."}),
             },
             "optional": {
                 "mode": (["stochastic", "multidiffusion"], {
                     "default": "stochastic",
+                    "tooltip": "stochastic: Fast view switching. multidiffusion: High-quality multi-view averaging."
                 }),
-                "seed": ("INT", {"default": 0, "min": 0, "max": 2**31 - 1}),
-                "tex_guidance_strength": ("FLOAT", {"default": 7.5, "min": 1.0, "max": 20.0, "step": 0.1}),
-                "tex_sampling_steps": ("INT", {"default": 12, "min": 1, "max": 50, "step": 1}),
+                "seed": ("INT", {"default": 0, "min": 0, "max": 2**31 - 1, "tooltip": "Random seed for material distribution."}),
+                "tex_guidance_strength": ("FLOAT", {"default": 7.5, "min": 1.0, "max": 20.0, "step": 0.1, "tooltip": "CFG Scale for materials."}),
+                "tex_sampling_steps": ("INT", {"default": 12, "min": 1, "max": 50, "step": 1, "tooltip": "Sampling steps for texture stage."}),
+                "decimation_target": ("INT", {"default": 0, "min": 0, "max": 20000000, "step": 10000, "tooltip": "Simplify final mesh to this face count (0=auto)."}),
+                "tiled_decoding": ("BOOLEAN", {"default": True, "tooltip": "Decode texture in chunks. Recommended for 8GB/12GB cards or high resolutions."}),
+                "tiled_decoding_threshold": ("INT", {"default": 10000, "min": 1024, "max": 100000, "step": 1024, "tooltip": "Tiling start point. Smaller = safer, slower."}),
             }
         }
 
@@ -164,9 +179,19 @@ class Trellis2MultiImageToTexturedMesh:
     FUNCTION = "generate"
     CATEGORY = "TRELLIS2"
     DESCRIPTION = """
-Generate PBR textured mesh from shape using multiple conditioning images.
+Generate high-resolution PBR textures using multiple reference images to fix occlusions and gaps.
 
-Uses the same multi-image mode as the shape generation to ensure consistency.
+Parameters:
+- model_config: Connection to "Load TRELLIS.2 Models" node.
+- conditioning: Features from "Multi-Image Conditioning" node.
+- shape_result: The geometry produced by "Multi-Image to Shape".
+- mode: 
+    * stochastic: Fast view-switching.
+    * multidiffusion: High-quality multi-view averaging.
+- seed: Random seed for texture variation.
+- tex_*: Texture sampling settings.
+- tiled_decoding: ESSENTIAL for high resolutions to avoid VRAM crashes.
+- tiled_decoding_threshold: Density limit for tiling.
 """
 
     def generate(
@@ -178,6 +203,9 @@ Uses the same multi-image mode as the shape generation to ensure consistency.
         seed=0,
         tex_guidance_strength=7.5,
         tex_sampling_steps=12,
+        decimation_target=0,
+        tiled_decoding=True,
+        tiled_decoding_threshold=10000,
     ):
         import numpy as np
         import trimesh as Trimesh
@@ -194,6 +222,8 @@ Uses the same multi-image mode as the shape generation to ensure consistency.
             seed=seed,
             tex_guidance_strength=tex_guidance_strength,
             tex_sampling_steps=tex_sampling_steps,
+            decimation_target=decimation_target,
+            tiled_threshold=tiled_decoding_threshold if tiled_decoding else 500000,
         )
 
         # Create trimesh from vertices/faces

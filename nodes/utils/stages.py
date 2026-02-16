@@ -131,6 +131,7 @@ def run_conditioning(
         model_config.vram_mode,
         enable_gguf=getattr(model_config, 'enable_gguf', False),
         gguf_quant=getattr(model_config, 'gguf_quant', 'Q8_0'),
+        enable_fp8=getattr(model_config, 'enable_fp8', False),
     )
 
     # Convert image to PIL
@@ -205,6 +206,8 @@ def run_shape_generation(
     shape_guidance_strength: float = 7.5,
     shape_sampling_steps: int = 12,
     max_num_tokens: int = 49152,
+    decimation_target: int = 0,
+    tiled_threshold: int = 10000,
 ) -> Dict[str, Any]:
     """
     Run shape generation.
@@ -241,6 +244,7 @@ def run_shape_generation(
         model_config.vram_mode,
         enable_gguf=getattr(model_config, 'enable_gguf', False),
         gguf_quant=getattr(model_config, 'gguf_quant', 'Q8_0'),
+        enable_fp8=getattr(model_config, 'enable_fp8', False),
     )
     pipeline = manager.get_shape_pipeline(device)
 
@@ -263,12 +267,17 @@ def run_shape_generation(
         seed=seed,
         pipeline_type=model_config.resolution,
         max_num_tokens=max_num_tokens,
+        tiled_threshold=tiled_threshold,
         **sampler_params
     )
     peak_mem = torch.cuda.max_memory_allocated() / 1024**2
     print(f"[TRELLIS2] Shape generation peak VRAM: {peak_mem:.0f} MB", file=sys.stderr)
     mesh = meshes[0]
     mesh.fill_holes()
+
+    if decimation_target > 0:
+        print(f"[TRELLIS2] Simplifying shape: {len(mesh.faces)} faces -> {decimation_target}", file=sys.stderr)
+        mesh.simplify(decimation_target)
 
     # Save RAW mesh data for texture stage (before coordinate conversion)
     # These will be used to reconstruct Mesh objects in texture stage
@@ -318,6 +327,8 @@ def run_texture_generation(
     seed: int = 0,
     tex_guidance_strength: float = 7.5,
     tex_sampling_steps: int = 12,
+    decimation_target: int = 0,
+    tiled_threshold: int = 10000,
 ) -> Dict[str, Any]:
     """
     Run texture generation.
@@ -367,6 +378,7 @@ def run_texture_generation(
         model_config.vram_mode,
         enable_gguf=getattr(model_config, 'enable_gguf', False),
         gguf_quant=getattr(model_config, 'gguf_quant', 'Q8_0'),
+        enable_fp8=getattr(model_config, 'enable_fp8', False),
     )
     pipeline = manager.get_texture_pipeline(device)
 
@@ -388,12 +400,20 @@ def run_texture_generation(
         resolution,
         seed=seed,
         pipeline_type=pipeline_type,
+        tiled_threshold=tiled_threshold,
         **sampler_params
     )
     peak_mem = torch.cuda.max_memory_allocated() / 1024**2
     print(f"[TRELLIS2] Texture generation peak VRAM: {peak_mem:.0f} MB", file=sys.stderr)
     mesh = textured_meshes[0]
-    mesh.simplify(16777216)
+    
+    if decimation_target > 0:
+        print(f"[TRELLIS2] Simplifying textured mesh: {len(mesh.faces)} faces -> {decimation_target}", file=sys.stderr)
+        mesh.simplify(decimation_target)
+    else:
+        # Default safety: still cap at a reasonable large number if user didn't specify
+        # (original code had 16M)
+        mesh.simplify(16777216)
 
     # Get PBR layout from pipeline
     pbr_layout = pipeline.pbr_attr_layout
@@ -483,6 +503,7 @@ def run_multi_conditioning(
         model_config.vram_mode,
         enable_gguf=getattr(model_config, 'enable_gguf', False),
         gguf_quant=getattr(model_config, 'gguf_quant', 'Q8_0'),
+        enable_fp8=getattr(model_config, 'enable_fp8', False),
     )
 
     # Process each image
@@ -578,6 +599,7 @@ def run_multi_image_shape_generation(
     shape_guidance_strength: float = 7.5,
     shape_sampling_steps: int = 12,
     max_num_tokens: int = 49152,
+    tiled_threshold: int = 10000,
 ) -> Dict[str, Any]:
     """
     Run shape generation with multiple conditioning images.
@@ -614,6 +636,7 @@ def run_multi_image_shape_generation(
         model_config.vram_mode,
         enable_gguf=getattr(model_config, 'enable_gguf', False),
         gguf_quant=getattr(model_config, 'gguf_quant', 'Q8_0'),
+        enable_fp8=getattr(model_config, 'enable_fp8', False),
     )
     pipeline = manager.get_shape_pipeline(device)
 
@@ -637,6 +660,7 @@ def run_multi_image_shape_generation(
         pipeline_type=model_config.resolution,
         max_num_tokens=max_num_tokens,
         mode=mode,
+        tiled_threshold=tiled_threshold,
         **sampler_params
     )
     peak_mem = torch.cuda.max_memory_allocated() / 1024**2
@@ -688,6 +712,8 @@ def run_multi_image_texture_generation(
     seed: int = 0,
     tex_guidance_strength: float = 7.5,
     tex_sampling_steps: int = 12,
+    decimation_target: int = 0,
+    tiled_threshold: int = 10000,
 ) -> Dict[str, Any]:
     """
     Run texture generation with multiple conditioning images.
@@ -726,7 +752,7 @@ def run_multi_image_texture_generation(
     raw_vertices = shape_result['raw_mesh_vertices'].to(device)
     raw_faces = shape_result['raw_mesh_faces'].to(device)
     mesh = Mesh(vertices=raw_vertices, faces=raw_faces)
-    mesh.fill_holes()
+    # No redundant fill_holes here
     meshes = [mesh]
 
     # Get model manager and texture pipeline
@@ -737,6 +763,7 @@ def run_multi_image_texture_generation(
         model_config.vram_mode,
         enable_gguf=getattr(model_config, 'enable_gguf', False),
         gguf_quant=getattr(model_config, 'gguf_quant', 'Q8_0'),
+        enable_fp8=getattr(model_config, 'enable_fp8', False),
     )
     pipeline = manager.get_texture_pipeline(device)
 
@@ -759,12 +786,18 @@ def run_multi_image_texture_generation(
         seed=seed,
         pipeline_type=pipeline_type,
         mode=mode,
+        tiled_threshold=tiled_threshold,
         **sampler_params
     )
     peak_mem = torch.cuda.max_memory_allocated() / 1024**2
     print(f"[TRELLIS2] Multi-image texture generation peak VRAM: {peak_mem:.0f} MB", file=sys.stderr)
     mesh = textured_meshes[0]
-    mesh.simplify(16777216)
+    
+    if decimation_target > 0:
+        print(f"[TRELLIS2] Simplifying multi-image textured mesh: {len(mesh.faces)} faces -> {decimation_target}", file=sys.stderr)
+        mesh.simplify(decimation_target)
+    else:
+        mesh.simplify(16777216)
 
     # Get PBR layout from pipeline
     pbr_layout = pipeline.pbr_attr_layout

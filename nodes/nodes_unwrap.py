@@ -22,14 +22,14 @@ class Trellis2Simplify:
     def INPUT_TYPES(s):
         return {
             "required": {
-                "trimesh": ("TRIMESH",),
-                "target_face_count": ("INT", {"default": 500000, "min": 1000, "max": 5000000, "step": 1000}),
+                "trimesh": ("TRIMESH", {"tooltip": "Mesh to simplify."}),
+                "target_face_count": ("INT", {"default": 500000, "min": 1000, "max": 5000000, "step": 1000, "tooltip": "Final number of triangles."}),
             },
             "optional": {
-                "fill_holes": ("BOOLEAN", {"default": True}),
-                "fill_holes_perimeter": ("FLOAT", {"default": 0.03, "min": 0.001, "max": 0.5, "step": 0.001}),
-                "remesh": ("BOOLEAN", {"default": False}),
-                "remesh_band": ("FLOAT", {"default": 1.0, "min": 0.1, "max": 5.0, "step": 0.1}),
+                "fill_holes": ("BOOLEAN", {"default": True, "tooltip": "Close small gaps in the geometry."}),
+                "fill_holes_perimeter": ("FLOAT", {"default": 0.03, "min": 0.001, "max": 0.5, "step": 0.001, "tooltip": "Maximum size of hole to fix."}),
+                "remesh": ("BOOLEAN", {"default": False, "tooltip": "Reconstruct using Dual-Contouring (fixes topology)."}),
+                "remesh_band": ("FLOAT", {"default": 1.0, "min": 0.1, "max": 5.0, "step": 0.1, "tooltip": "Thickness of the remeshing band."}),
             }
         }
 
@@ -38,16 +38,15 @@ class Trellis2Simplify:
     FUNCTION = "simplify"
     CATEGORY = "TRELLIS2"
     DESCRIPTION = """
-Simplify mesh to target face count.
-
-Uses CuMesh for GPU-accelerated simplification.
+Simplify the 3D mesh geometry to a target face count using GPU acceleration.
 
 Parameters:
-- target_face_count: Target number of faces
-- fill_holes: Fill small holes before simplifying
-- fill_holes_perimeter: Max hole perimeter to fill
-- remesh: Apply dual-contouring remesh for cleaner topology
-- remesh_band: Remesh band width
+- trimesh: The input 3D mesh.
+- target_face_count: Total number of triangles in the output mesh. Higher = more detail, Lower = faster/smaller files.
+- fill_holes: If True, attempts to close small gaps in the geometry before processing.
+- fill_holes_perimeter: The maximum size of a hole to be filled. 0.03 is standard.
+- remesh: If True, reconstructs the mesh using Dual-Contouring. Fixes messy topology but can change fine details.
+- remesh_band: Controls the thickness of the remeshing band. 1.0 is standard.
 """
 
     def simplify(
@@ -153,13 +152,13 @@ class Trellis2UVUnwrap:
     def INPUT_TYPES(s):
         return {
             "required": {
-                "trimesh": ("TRIMESH",),
+                "trimesh": ("TRIMESH", {"tooltip": "Mesh to unwrap. Simplify first for performance."}),
             },
             "optional": {
-                "chart_cone_angle": ("FLOAT", {"default": 90.0, "min": 0.0, "max": 359.9, "step": 1.0}),
-                "chart_refine_iterations": ("INT", {"default": 0, "min": 0, "max": 10}),
-                "chart_global_iterations": ("INT", {"default": 1, "min": 0, "max": 10}),
-                "chart_smooth_strength": ("INT", {"default": 1, "min": 0, "max": 10}),
+                "chart_cone_angle": ("FLOAT", {"default": 90.0, "min": 0.0, "max": 359.9, "step": 1.0, "tooltip": "UV partition threshold. Higher = larger islands."}),
+                "chart_refine_iterations": ("INT", {"default": 0, "min": 0, "max": 10, "tooltip": "Refine UV island boundaries."}),
+                "chart_global_iterations": ("INT", {"default": 1, "min": 0, "max": 10, "tooltip": "Global UV layout optimization passes."}),
+                "chart_smooth_strength": ("INT", {"default": 1, "min": 0, "max": 10, "tooltip": "Smoothness of UV island borders."}),
             }
         }
 
@@ -168,17 +167,16 @@ class Trellis2UVUnwrap:
     FUNCTION = "unwrap"
     CATEGORY = "TRELLIS2"
     DESCRIPTION = """
-UV unwrap mesh using xatlas.
+Create 2D Texture coordinates (UVs) for a 3D mesh using the xatlas library.
 
-Just creates UVs - no texture baking. Use Rasterize PBR node after this.
+NOTE: This node ONLY creates the UV map. It does not create textures. You must use "Rasterize PBR" after this.
 
 Parameters:
-- chart_cone_angle: UV chart clustering threshold (degrees)
-- chart_refine_iterations: Refine UV charts
-- chart_global_iterations: Global UV optimization passes
-- chart_smooth_strength: UV smoothing strength
-
-TIP: Simplify mesh first! UV unwrapping 10M faces takes forever.
+- trimesh: The input 3D mesh. Must be simplified first for reasonable processing times!
+- chart_cone_angle: Controls how 'aggressive' the UV partitioning is. Higher values result in fewer, larger UV islands.
+- chart_refine_iterations: Number of refinement passes for UV islands.
+- chart_global_iterations: Number of global optimization passes for UV layout.
+- chart_smooth_strength: Strength of smoothing applied to island boundaries.
 """
 
     def unwrap(
@@ -263,9 +261,9 @@ class Trellis2RasterizePBR:
     def INPUT_TYPES(s):
         return {
             "required": {
-                "trimesh": ("TRIMESH",),
-                "voxelgrid": ("TRELLIS2_VOXELGRID",),
-                "texture_size": ("INT", {"default": 2048, "min": 512, "max": 16384, "step": 512}),
+                "trimesh": ("TRIMESH", {"tooltip": "UV-mapped mesh."}),
+                "voxelgrid": ("TRELLIS2_VOXELGRID", {"tooltip": "PBR data from generator."}),
+                "texture_size": ("INT", {"default": 2048, "min": 512, "max": 16384, "step": 512, "tooltip": "Resolution of output PBR maps."}),
             },
         }
 
@@ -274,14 +272,14 @@ class Trellis2RasterizePBR:
     FUNCTION = "rasterize"
     CATEGORY = "TRELLIS2"
     DESCRIPTION = """
-Bake PBR textures from voxel data onto UV-mapped mesh.
+Bake high-quality PBR textures from the 3D generation data onto a UV-mapped mesh.
 
-Takes a mesh WITH UVs and bakes color/metallic/roughness from the VOXELGRID.
-
-Input mesh MUST have UVs (use UV Unwrap node first).
+This node transforms the raw voxel attributes into actual BaseColor, Metal, and Roughness images.
 
 Parameters:
-- texture_size: Resolution of baked textures (512-16384px)
+- trimesh: The 3D mesh geometry. MUST HAVE UVs (use "UV Unwrap" node before this).
+- voxelgrid: The PBR data from the generation node.
+- texture_size: Resolution of the output texture maps (512 to 16k). 2048 is recommended.
 """
 
     def rasterize(
@@ -506,11 +504,11 @@ class Trellis2ExportTrimesh:
     def INPUT_TYPES(s):
         return {
             "required": {
-                "trimesh": ("TRIMESH",),
+                "trimesh": ("TRIMESH", {"tooltip": "Mesh to save."}),
             },
             "optional": {
-                "filename_prefix": ("STRING", {"default": "trellis2"}),
-                "file_format": (["glb", "obj", "ply", "stl", "3mf", "dae"], {"default": "glb"}),
+                "filename_prefix": ("STRING", {"default": "trellis2", "tooltip": "Output filename prefix."}),
+                "file_format": (["glb", "obj", "ply", "stl", "3mf", "dae"], {"default": "glb", "tooltip": "3D file format."}),
             }
         }
 
@@ -520,9 +518,12 @@ class Trellis2ExportTrimesh:
     CATEGORY = "TRELLIS2"
     OUTPUT_NODE = True
     DESCRIPTION = """
-Export trimesh to various 3D file formats.
+Export the 3D mesh to a standard file format.
 
-Supports: GLB, OBJ, PLY, STL, 3MF, DAE
+Parameters:
+- trimesh: The input 3D mesh.
+- filename_prefix: The name for your exported file.
+- file_format: Choose from GLB (standard), OBJ (legacy), PLY (points/sculpts), etc.
 """
 
     def export(self, trimesh, filename_prefix="trellis2", file_format="glb"):

@@ -37,7 +37,10 @@ def from_pretrained(path: str):
 
     if is_local:
         config_file = f"{path}/pipeline.json"
-    else:
+    if not is_local:
+        if path == "microsoft/TRELLIS.2-4B":
+            print(f"[TRELLIS2-DEBUG] Redirecting pipeline config from microsoft to community repo: Aero-Ex/Trellis2-GGUF", file=sys.stderr)
+            path = "Aero-Ex/Trellis2-GGUF"
         from huggingface_hub import hf_hub_download
         config_file = hf_hub_download(path, "pipeline.json")
 

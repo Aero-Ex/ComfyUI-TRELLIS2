@@ -24,14 +24,17 @@ class Trellis2ExportGLB:
     def INPUT_TYPES(s):
         return {
             "required": {
-                "trimesh": ("TRIMESH",),
-                "voxelgrid": ("TRELLIS2_VOXELGRID",),
+                "trimesh": ("TRIMESH", {"tooltip": "Mesh geometry to export."}),
+                "voxelgrid": ("TRELLIS2_VOXELGRID", {"tooltip": "Voxel data containing PBR colors/materials."}),
             },
             "optional": {
-                "decimation_target": ("INT", {"default": 500000, "min": 10000, "max": 2000000, "step": 10000}),
-                "texture_size": ("INT", {"default": 2048, "min": 512, "max": 4096, "step": 512}),
-                "remesh": ("BOOLEAN", {"default": True}),
-                "filename_prefix": ("STRING", {"default": "trellis2"}),
+                "decimation_target": ("INT", {"default": 500000, "min": 10000, "max": 2000000, "step": 10000, "tooltip": "Target face count for final mesh. Lower = smaller file."}),
+                "texture_size": ("INT", {"default": 2048, "min": 512, "max": 4096, "step": 512, "tooltip": "Resolution of baked PBR maps (BaseColor, Metal, Rough)."}),
+                "remesh": ("BOOLEAN", {"default": True, "tooltip": "Fix mesh topology and make manifold using Dual-Contouring."}),
+                "remesh_pre_simplify_factor": ("FLOAT", {"default": 3.0, "min": 0.0, "max": 10.0, "step": 0.1, "tooltip": "Simplify to (Factor * Target) before remeshing to save VRAM. 0 = auto(3.0)."}),
+                "tiled_simplification": ("BOOLEAN", {"default": False, "tooltip": "Process remeshing in cubes. Required for 1536+ res or low VRAM."}),
+                "tiles_per_dim": ("INT", {"default": 2, "min": 1, "max": 8, "step": 1, "tooltip": "Splits per axis. Higher = less VRAM but slower. Total patches = N^3."}),
+                "filename_prefix": ("STRING", {"default": "trellis2", "tooltip": "Output filename prefix."}),
             }
         }
 
@@ -41,20 +44,23 @@ class Trellis2ExportGLB:
     CATEGORY = "TRELLIS2"
     OUTPUT_NODE = True
     DESCRIPTION = """
-Export mesh to GLB format with PBR materials baked from voxel data.
+Export the 3D generation to a standard GLB file with full PBR textures.
+
+This node performs the final conversion from raw voxels to a usable 3D model.
 
 Parameters:
-- trimesh: The 3D mesh geometry
-- voxelgrid: VoxelGrid with PBR attributes
-- decimation_target: Target face count for mesh simplification
-- texture_size: Resolution of baked textures (512-4096)
-- remesh: Enable mesh cleaning/remeshing
-- filename_prefix: Prefix for output filename
-
-Output GLB is saved to ComfyUI output folder.
+- trimesh: The 3D geometry from the generation node.
+- voxelgrid: The PBR attribute data from the generation node.
+- decimation_target: Final target count for mesh faces. (e.g. 500k is high detail, 50k is optimized for web).
+- texture_size: Resolution of the baked PBR maps (BaseColor, Metal, Rough). 2048 is standard.
+- remesh: If True, applies Dual-Contouring remeshing to fix topological errors and 'manifold-ness'. Highly recommended.
+- remesh_pre_simplify_factor: Caps the geometry complexity BEFORE remeshing to prevent VRAM spikes. (Face Count = factor * decimation_target). Set to 0 for auto(3.0).
+- tiled_simplification: Process remeshing in small 3D cubes. ESSENTIAL for extreme resolutions (1536+) or dense meshes to avoid Crashing/OOM.
+- tiles_per_dim: Number of cubes per axis. Total cubes = N^3 (e.g. 2 = 8 cubes). 2 or 3 is usually enough.
+- filename_prefix: The name for your exported file.
 """
 
-    def export(self, trimesh, voxelgrid, decimation_target=500000, texture_size=2048, remesh=True, filename_prefix="trellis2"):
+    def export(self, trimesh, voxelgrid, decimation_target=500000, texture_size=2048, remesh=True, remesh_pre_simplify_factor=3.0, tiled_simplification=False, tiles_per_dim=2, filename_prefix="trellis2"):
         import torch
         import o_voxel
 
@@ -62,7 +68,7 @@ Output GLB is saved to ComfyUI output folder.
         if 'attrs' not in voxelgrid:
             raise ValueError("VoxelGrid does not have PBR attributes. Use a voxelgrid from TRELLIS.2 generation.")
 
-        print(f"[TRELLIS2] Exporting GLB (decimation={decimation_target}, texture={texture_size}, remesh={remesh})")
+        print(f"[TRELLIS2] Exporting GLB (decimation={decimation_target}, texture={texture_size}, remesh={remesh}, pre_simplify={remesh_pre_simplify_factor}, tiled={tiled_simplification})")
 
         # Get tensors from dict
         device = torch.device('cuda')
@@ -98,6 +104,9 @@ Output GLB is saved to ComfyUI output folder.
             decimation_target=decimation_target,
             texture_size=texture_size,
             remesh=remesh,
+            remesh_pre_simplify=remesh_pre_simplify_factor,
+            remesh_tiled=tiled_simplification,
+            remesh_tiles=tiles_per_dim,
             remesh_band=1,
             remesh_project=0,
             use_tqdm=True,
@@ -135,12 +144,12 @@ class Trellis2RenderPreview:
     def INPUT_TYPES(s):
         return {
             "required": {
-                "trimesh": ("TRIMESH",),
+                "trimesh": ("TRIMESH", {"tooltip": "Mesh to render."}),
             },
             "optional": {
-                "num_views": ("INT", {"default": 8, "min": 1, "max": 36, "step": 1}),
-                "resolution": ("INT", {"default": 512, "min": 256, "max": 2048, "step": 128}),
-                "render_mode": (["normal", "clay", "base_color"], {"default": "normal"}),
+                "num_views": ("INT", {"default": 8, "min": 1, "max": 36, "step": 1, "tooltip": "Number of angles to render for the image batch."}),
+                "resolution": ("INT", {"default": 512, "min": 256, "max": 2048, "step": 128, "tooltip": "Image height/width."}),
+                "render_mode": (["normal", "clay", "base_color"], {"default": "normal", "tooltip": "normal: Shaded PBR. clay: No texture. base_color: Raw texture."}),
             }
         }
 
@@ -149,13 +158,16 @@ class Trellis2RenderPreview:
     FUNCTION = "render"
     CATEGORY = "TRELLIS2"
     DESCRIPTION = """
-Render preview images of the 3D mesh.
+Render a series of preview images from different angles around the object.
 
 Parameters:
-- trimesh: The 3D mesh geometry
-- num_views: Number of views to render (rotating around object)
-- resolution: Render resolution
-- render_mode: Rendering style (normal, clay, base_color)
+- trimesh: The input 3D mesh.
+- num_views: Total number of images to render in a 360-degree circle.
+- resolution: Resolution of each rendered image.
+- render_mode:
+    * normal: Realistic shaded view with PBR materials.
+    * clay: Gray material focused on showing the mesh structure/sculpt.
+    * base_color: Shows the raw texture without lighting.
 """
 
     def render(self, trimesh, num_views=8, resolution=512, render_mode="normal"):
@@ -242,13 +254,13 @@ class Trellis2RenderVideo:
     def INPUT_TYPES(s):
         return {
             "required": {
-                "trimesh": ("TRIMESH",),
+                "trimesh": ("TRIMESH", {"tooltip": "Mesh to render."}),
             },
             "optional": {
-                "num_frames": ("INT", {"default": 60, "min": 10, "max": 360, "step": 10}),
-                "fps": ("INT", {"default": 15, "min": 1, "max": 60, "step": 1}),
-                "resolution": ("INT", {"default": 512, "min": 256, "max": 2048, "step": 128}),
-                "filename_prefix": ("STRING", {"default": "trellis2_video"}),
+                "num_frames": ("INT", {"default": 60, "min": 10, "max": 360, "step": 10, "tooltip": "Total frames in the 360 degree rotation."}),
+                "fps": ("INT", {"default": 15, "min": 1, "max": 60, "step": 1, "tooltip": "Playback speed."}),
+                "resolution": ("INT", {"default": 512, "min": 256, "max": 2048, "step": 128, "tooltip": "Video height/width."}),
+                "filename_prefix": ("STRING", {"default": "trellis2_video", "tooltip": "Output filename prefix."}),
             }
         }
 
@@ -258,14 +270,14 @@ class Trellis2RenderVideo:
     CATEGORY = "TRELLIS2"
     OUTPUT_NODE = True
     DESCRIPTION = """
-Render a rotating video of the 3D mesh.
+Save a rotating 360-degree MP4 video of your generated 3D object.
 
 Parameters:
-- trimesh: The 3D mesh geometry
-- num_frames: Number of frames in the video
-- fps: Frames per second
-- resolution: Render resolution
-- filename_prefix: Prefix for output filename
+- trimesh: The input 3D mesh.
+- num_frames: Total length of the video in frames.
+- fps: Speed of the playback (frames per second).
+- resolution: Resolution of the video.
+- filename_prefix: The name for your exported video.
 """
 
     def render_video(self, trimesh, num_frames=60, fps=15, resolution=512, filename_prefix="trellis2_video"):

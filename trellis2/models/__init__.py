@@ -44,9 +44,31 @@ def _get_trellis2_models_dir():
         models_dir = os.path.join(folder_paths.models_dir, "trellis2")
     except ImportError:
         # Fallback if folder_paths not available
-        models_dir = os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", "..", "models", "trellis2")
+        models_dir = os.path.join(os.path.dirname(__file__), "..", "..", "..", "..", "models", "trellis2")
     os.makedirs(models_dir, exist_ok=True)
     return models_dir
+
+
+# Mapping for Aero-Ex/Trellis2-GGUF repo structure
+# Official ckpts/ paths map to specific directories in the community repo
+REPO_PATH_MAP = {
+    "ckpts/ss_dec_": "decoders/Stage1/",
+    "ckpts/shape_dec_": "decoders/Stage2/",
+    "ckpts/tex_dec_": "decoders/Stage2/",
+    "ckpts/ss_flow_": "refiner/",
+    "ckpts/slat_flow_img2shape_": "shape/",
+    "ckpts/slat_flow_imgshape2tex_": "texture/",
+    "ckpts/shape_enc_": "encoders/",
+    "ckpts/tex_enc_": "encoders/",
+    "ckpts/dinov3_": "Vision/",
+}
+
+def _get_mapped_repo_path(model_name: str) -> str:
+    """Map official model name to community repo path."""
+    for k, v in REPO_PATH_MAP.items():
+        if model_name.startswith(k):
+            return model_name.replace("ckpts/", v)
+    return model_name
 
 
 def from_pretrained(path: str, disk_offload_manager=None, model_key: str = None, device=None, 
@@ -83,57 +105,75 @@ def from_pretrained(path: str, disk_offload_manager=None, model_key: str = None,
     is_gguf = False
     is_fp8 = False
     
-    # Priority: GGUF > FP8 > Safetensors (based on flags)
-    if enable_gguf and os.path.exists(model_file_quant):
-        print(f"[TRELLIS2-DEBUG]   Found quantized GGUF: {model_file_quant}", file=sys.stderr)
-        model_file = model_file_quant
-        config_file = f"{path}.json"
-        is_gguf = True
-    elif enable_gguf and os.path.exists(model_file_gguf):
-        print(f"[TRELLIS2-DEBUG]   Found generic GGUF: {model_file_gguf}", file=sys.stderr)
-        model_file = model_file_gguf
-        config_file = f"{path}.json"
-        is_gguf = True
-    elif enable_fp8 and os.path.exists(model_file_fp8):
-        print(f"[TRELLIS2-DEBUG]   Found FP8 Safetensors: {model_file_fp8}", file=sys.stderr)
-        config_file = f"{path}.json"
-        model_file = model_file_fp8
-        is_fp8 = True
-    elif os.path.exists(f"{path}.json") and os.path.exists(f"{path}.safetensors"):
-        print(f"[TRELLIS2-DEBUG]   Found local Safetensors: {path}.safetensors", file=sys.stderr)
-        config_file = f"{path}.json"
-        model_file = f"{path}.safetensors"
-        is_gguf = False
-    elif os.path.exists(model_file_fp8):  # Auto-detect FP8 if it exists
-        print(f"[TRELLIS2-DEBUG]   Auto-detected FP8 Safetensors: {model_file_fp8}", file=sys.stderr)
-        config_file = f"{path}.json"
-        model_file = model_file_fp8
-        is_fp8 = True
-    elif os.path.exists(model_file_quant): # Auto-detect quant if it exists
-        print(f"[TRELLIS2-DEBUG]   Auto-detected quantized GGUF: {model_file_quant}", file=sys.stderr)
-        model_file = model_file_quant
-        config_file = f"{path}.json"
-        is_gguf = True
-    elif os.path.exists(model_file_gguf): # Auto-detect plain gguf
-        print(f"[TRELLIS2-DEBUG]   Auto-detected generic GGUF: {model_file_gguf}", file=sys.stderr)
-        model_file = model_file_gguf
-        config_file = f"{path}.json"
-        is_gguf = True
+    # Selection logic: Strictly follow flags, no auto-detection fallbacks
+    found_local_initial = False
+    if enable_gguf:
+        if os.path.exists(model_file_quant):
+            print(f"[TRELLIS2-DEBUG]   Found requested quantized GGUF: {model_file_quant}", file=sys.stderr)
+            model_file = model_file_quant
+            config_file = f"{path}.json"
+            is_gguf = True
+            found_local_initial = True
+        elif os.path.exists(model_file_gguf):
+            print(f"[TRELLIS2-DEBUG]   Found requested generic GGUF: {model_file_gguf}", file=sys.stderr)
+            model_file = model_file_gguf
+            config_file = f"{path}.json"
+            is_gguf = True
+            found_local_initial = True
+    elif enable_fp8:
+        if os.path.exists(model_file_fp8):
+            print(f"[TRELLIS2-DEBUG]   Found requested FP8 Safetensors: {model_file_fp8}", file=sys.stderr)
+            config_file = f"{path}.json"
+            model_file = model_file_fp8
+            is_fp8 = True
+            found_local_initial = True
     else:
-        print(f"[TRELLIS2-DEBUG]   Local files not found, checking HuggingFace cache...", file=sys.stderr)
-        # Parse HuggingFace path
-        path_parts = path.split('/')
-        repo_id = f'{path_parts[0]}/{path_parts[1]}'
-        model_name = '/'.join(path_parts[2:])
+        # Standard Safetensors
+        if os.path.exists(f"{path}.json") and os.path.exists(f"{path}.safetensors"):
+            print(f"[TRELLIS2-DEBUG]   Found requested local Safetensors: {path}.safetensors", file=sys.stderr)
+            config_file = f"{path}.json"
+            model_file = f"{path}.safetensors"
+            is_gguf = False
+            found_local_initial = True
 
-        # Check if cached in ComfyUI/models/trellis2
+    if not found_local_initial:
+        print(f"[TRELLIS2-DEBUG]   Local files not found, checking HuggingFace cache...", file=sys.stderr)
         models_dir = _get_trellis2_models_dir()
+        repo_id = None
+        if not repo_id:
+            # Parse HuggingFace path
+            path_parts = path.split('/')
+            if len(path_parts) >= 2 and not path.startswith('/'):
+                repo_id = f'{path_parts[0]}/{path_parts[1]}'
+                model_name = '/'.join(path_parts[2:])
+            else:
+                # Default to community repo for ALL formats
+                repo_id = "Aero-Ex/Trellis2-GGUF"
+                # If path is inside models_dir, we can try to extract model_name
+                if path.startswith(models_dir):
+                    model_name = os.path.relpath(path, models_dir)
+                else:
+                    model_name = os.path.basename(path)
+        
+        # Ensure we use community repo if any Microsoft repo was requested
+        if repo_id and repo_id.startswith("microsoft/"):
+            print(f"[TRELLIS2-DEBUG]   Redirecting request from {repo_id} to community repo: Aero-Ex/Trellis2-GGUF", file=sys.stderr)
+            repo_id = "Aero-Ex/Trellis2-GGUF"
+
+        if '/' in model_name: # Handle repo/name pattern if that's what was passed
+            parts = model_name.split('/')
+            if len(parts) >= 3:
+                model_name = '/'.join(parts[2:])
+
         # Normalize model_name for Windows paths (convert forward slash to OS separator)
         model_name_normalized = model_name.replace('/', os.sep)
+        
+        # Local paths are ALWAYS flat (ckpts/...) to match user request
         local_config = os.path.join(models_dir, f"{model_name_normalized}.json")
         local_weights = os.path.join(models_dir, f"{model_name_normalized}.safetensors")
         local_gguf_quant = os.path.join(models_dir, f"{model_name_normalized}_{gguf_quant}.gguf")
         local_gguf = os.path.join(models_dir, f"{model_name_normalized}.gguf")
+        local_fp8 = os.path.join(models_dir, f"{model_name_normalized}_fp8.safetensors")
 
         print(f"[TRELLIS2-DEBUG]   Checking local cache: {local_config}", file=sys.stderr)
 
@@ -142,12 +182,11 @@ def from_pretrained(path: str, disk_offload_manager=None, model_key: str = None,
 
         # Priority search based on enable_gguf flag
         found_local = False
+        # Cache search logic: Strictly follow flags
         if os.path.exists(local_config):
             if enable_gguf:
-                # When GGUF is enabled, only use local GGUF - don't fallback to safetensors
-                # If no local GGUF, will proceed to download section
                 if os.path.exists(local_gguf_quant):
-                    print(f"[TRELLIS2-DEBUG]   Using cached quantized GGUF: {local_gguf_quant}", file=sys.stderr, flush=True)
+                    print(f"[TRELLIS2-DEBUG]   Using cached requested GGUF: {local_gguf_quant}", file=sys.stderr, flush=True)
                     config_file = local_config
                     model_file = local_gguf_quant
                     is_gguf = True
@@ -158,29 +197,26 @@ def from_pretrained(path: str, disk_offload_manager=None, model_key: str = None,
                     model_file = local_gguf
                     is_gguf = True
                     found_local = True
-                # No local GGUF found - will proceed to download
+            elif enable_fp8:
+                # We don't have a specific local_fp8 path defined above, let's use the .safetensors logic
+                # or assume fp8 models have a specific naming convention we should follow if we want to be strict.
+                # For now, let's look for model_name_fp8.safetensors
+                local_fp8 = os.path.join(models_dir, f"{model_name_normalized}_fp8.safetensors")
+                if os.path.exists(local_fp8):
+                    print(f"[TRELLIS2-DEBUG]   Using cached FP8 Safetensors: {local_fp8}", file=sys.stderr, flush=True)
+                    config_file = local_config
+                    model_file = local_fp8
+                    is_fp8 = True
+                    found_local = True
             else:
-                # When GGUF is disabled, prefer safetensors but auto-detect GGUF if no safetensors
                 if os.path.exists(local_weights):
                     print(f"[TRELLIS2-DEBUG]   Using cached Safetensors: {local_weights}", file=sys.stderr, flush=True)
                     config_file = local_config
                     model_file = local_weights
                     is_gguf = False
                     found_local = True
-                elif os.path.exists(local_gguf_quant):
-                    print(f"[TRELLIS2-DEBUG]   Auto-detected cached quantized GGUF: {local_gguf_quant}", file=sys.stderr, flush=True)
-                    config_file = local_config
-                    model_file = local_gguf_quant
-                    is_gguf = True
-                    found_local = True
-                elif os.path.exists(local_gguf):
-                    print(f"[TRELLIS2-DEBUG]   Auto-detected cached generic GGUF: {local_gguf}", file=sys.stderr, flush=True)
-                    config_file = local_config
-                    model_file = local_gguf
-                    is_gguf = True
-                    found_local = True
         else:
-            print(f"[TRELLIS2-DEBUG]   Config not found at: {local_config}", file=sys.stderr)
+            print(f"[TRELLIS2-DEBUG]   Config not found at: {local_config} - will download", file=sys.stderr)
 
         if found_local:
             pass # Already set config_file and model_file
@@ -196,36 +232,116 @@ def from_pretrained(path: str, disk_offload_manager=None, model_key: str = None,
                     found_local = True
             
             if not found_local:
-                # No local files found - download from HuggingFace
-                print(f"[TRELLIS2] Downloading model from HuggingFace: {repo_id} -> {model_name}", file=sys.stderr, flush=True)
-                
                 try:
                     from huggingface_hub import hf_hub_download
                     
-                    # Download config file
-                    hf_config_path = f"{model_name}.json"
-                    print(f"[TRELLIS2]   Downloading config: {hf_config_path}", file=sys.stderr, flush=True)
-                    downloaded_config = hf_hub_download(
-                        repo_id=repo_id,
-                        filename=hf_config_path,
-                        local_dir=models_dir,
-                        local_dir_use_symlinks=False
-                    )
+                    # Ensure config is present - preferred from the community repo if available, else Microsoft
+                    if not os.path.exists(local_config):
+                        hf_config_repo = repo_id
+                        hf_config_path = _get_mapped_repo_path(model_name).replace(os.sep, '/') + ".json"
+                        print(f"[TRELLIS2]   Downloading config: {hf_config_path} from {hf_config_repo}", file=sys.stderr, flush=True)
+                        try:
+                            hf_hub_download(
+                                repo_id=hf_config_repo,
+                                filename=hf_config_path,
+                                local_dir=models_dir,
+                                local_dir_use_symlinks=False
+                            )
+                            # If it downloaded to a deep path, we move it back to flat local_config after download block
+                        except Exception as e:
+                            print(f"[TRELLIS2]   Config not in community repo, falling back to Microsoft: {e}", file=sys.stderr)
+                            hf_hub_download(
+                                repo_id="microsoft/TRELLIS.2-4B",
+                                filename=f"{model_name}.json",
+                                local_dir=models_dir,
+                                local_dir_use_symlinks=False
+                            )
                     config_file = local_config
                     
-                    # Download weights file (safetensors)
-                    hf_weights_path = f"{model_name}.safetensors"
-                    print(f"[TRELLIS2]   Downloading weights: {hf_weights_path}", file=sys.stderr, flush=True)
-                    downloaded_weights = hf_hub_download(
-                        repo_id=repo_id,
-                        filename=hf_weights_path,
-                        local_dir=models_dir,
-                        local_dir_use_symlinks=False
-                    )
+                    # Determine which weights to download
+                    # Priority depends on enable_gguf and what's already local
                     model_file = local_weights
                     is_gguf = False
                     
-                    print(f"[TRELLIS2]   Downloaded to: {models_dir}", file=sys.stderr, flush=True)
+                    if enable_gguf:
+                        # Try to download GGUF from the (possibly overridden) repo_id
+                        try:
+                            # Map to the specific directory if needed
+                            mapped_name = _get_mapped_repo_path(model_name)
+                            
+                            # Try specific quant first
+                            filename_quant = f"{mapped_name}_{gguf_quant}.gguf"
+                            print(f"[TRELLIS2]   Downloading requested GGUF: {filename_quant} from {repo_id}", file=sys.stderr, flush=True)
+                            hf_hub_download(repo_id, filename_quant, local_dir=models_dir, local_dir_use_symlinks=False)
+                            model_file = local_gguf_quant
+                            is_gguf = True
+                        except Exception as e1:
+                            try:
+                                mapped_name = _get_mapped_repo_path(model_name)
+                                filename_plain = f"{mapped_name}.gguf"
+                                print(f"[TRELLIS2]   Requested quant not found, trying generic GGUF: {filename_plain}...", file=sys.stderr, flush=True)
+                                hf_hub_download(repo_id, filename_plain, local_dir=models_dir, local_dir_use_symlinks=False)
+                                model_file = local_gguf
+                                is_gguf = True
+                            except Exception as e2:
+                                print(f"[TRELLIS2]   GGUF not found on repository ({repo_id}), falling back to Safetensors", file=sys.stderr)
+                                # Fallback to Safetensors
+                                mapped_name = _get_mapped_repo_path(model_name)
+                                hf_weights_path = f"{mapped_name}.safetensors"
+                                print(f"[TRELLIS2]   Downloading fallback Safetensors: {hf_weights_path}", file=sys.stderr, flush=True)
+                                hf_hub_download(repo_id, hf_weights_path, local_dir=models_dir, local_dir_use_symlinks=False)
+                                model_file = local_weights
+                                is_gguf = False
+                    elif enable_fp8:
+                        try:
+                            mapped_name = _get_mapped_repo_path(model_name)
+                            hf_weights_path = f"{mapped_name}_fp8.safetensors"
+                            print(f"[TRELLIS2]   Downloading requested FP8 weights: {hf_weights_path}", file=sys.stderr, flush=True)
+                            hf_hub_download(repo_id, hf_weights_path, local_dir=models_dir, local_dir_use_symlinks=False)
+                            model_file = local_fp8
+                            is_fp8 = True
+                        except Exception as e:
+                            print(f"[TRELLIS2]   FP8 not found on repository ({repo_id}), falling back to Safetensors", file=sys.stderr)
+                            mapped_name = _get_mapped_repo_path(model_name)
+                            hf_weights_path = f"{mapped_name}.safetensors"
+                            print(f"[TRELLIS2]   Downloading fallback Safetensors: {hf_weights_path}", file=sys.stderr, flush=True)
+                            hf_hub_download(repo_id, hf_weights_path, local_dir=models_dir, local_dir_use_symlinks=False)
+                            model_file = local_weights
+                            is_gguf = False
+                    else:
+                        mapped_name = _get_mapped_repo_path(model_name)
+                        hf_weights_path = f"{mapped_name}.safetensors"
+                        print(f"[TRELLIS2]   Downloading requested weights: {hf_weights_path}", file=sys.stderr, flush=True)
+                        hf_hub_download(repo_id, hf_weights_path, local_dir=models_dir, local_dir_use_symlinks=False)
+                        model_file = local_weights
+                        is_gguf = False
+                    
+                    # Post-download: Handle categorical to flat mapping for local storage
+                    # hf_hub_download with local_dir preserving hierarchy will create subfolders
+                    # We want a flat structure, so if subfolders were created, we move files
+                    for root, dirs, files in os.walk(models_dir):
+                        if root == models_dir: continue
+                        for f in files:
+                            src = os.path.join(root, f)
+                            # Derive target name from the hierarchy
+                            rel = os.path.relpath(src, models_dir)
+                            # Map back: shape/slat... -> ckpts/slat...
+                            flat_name = rel.replace("shape", "ckpts").replace("texture", "ckpts").replace("refiner", "ckpts").replace("decoders" + os.sep + "Stage1", "ckpts").replace("decoders" + os.sep + "Stage2", "ckpts").replace("encoders", "ckpts").replace("Vision", "ckpts")
+                            dst = os.path.join(models_dir, flat_name)
+                            os.makedirs(os.path.dirname(dst), exist_ok=True)
+                            if src != dst:
+                                if os.path.exists(dst): os.remove(dst)
+                                os.rename(src, dst)
+                    
+                    # Cleanup empty subdirs
+                    for d in ["shape", "texture", "refiner", "decoders", "encoders", "Vision"]:
+                        dp = os.path.join(models_dir, d)
+                        if os.path.exists(dp):
+                            import shutil
+                            try: shutil.rmtree(dp)
+                            except: pass
+
+                    print(f"[TRELLIS2]   Ready at: {model_file}", file=sys.stderr, flush=True)
                     
                 except Exception as e:
                     # Download failed - provide helpful error
@@ -330,10 +446,14 @@ def from_pretrained(path: str, disk_offload_manager=None, model_key: str = None,
             pass
 
     model = model_cls(**final_args)
-    model.to(device)  # Move empty model to GPU before loading weights
     
-    print(f"[TRELLIS2]   Loading weights directly to {device}...", file=sys.stderr, flush=True)
+    print(f"[TRELLIS2]   Loading weights to model...", file=sys.stderr, flush=True)
     model.load_state_dict(sd, strict=False)
+    
+    # Move model to target device AFTER loading weights
+    # This is critical for layers that replace their parameters during loading (like GGUF/SparseLinear)
+    print(f"[TRELLIS2]   Moving model to {device}...", file=sys.stderr, flush=True)
+    model.to(device)
 
     # Register with disk offload manager if provided (only for safetensors usually)
     if disk_offload_manager is not None and not is_gguf:
@@ -342,8 +462,6 @@ def from_pretrained(path: str, disk_offload_manager=None, model_key: str = None,
                 "model_key is required when disk_offload_manager is provided"
             )
         disk_offload_manager.register(model_key, model_file)
-
-    return model
 
     return model
 

@@ -12,7 +12,7 @@ from typing import Dict, Any, Tuple, Optional, List
 
 # Try to find ComfyUI-GGUF for native support
 def _setup_native_gguf():
-    global GGMLTensor, GGMLLayer, dequantize_tensor, is_quantized, HAS_GGUF_OPS, get_orig_shape
+    global GGMLTensor, GGMLLayer, _native_dequantize_tensor, is_quantized, HAS_GGUF_OPS, get_orig_shape
     
     # Try local import first (in case it's in sys.path)
     try:
@@ -55,7 +55,7 @@ def _setup_native_gguf():
         
         GGMLTensor = gguf_ops.GGMLTensor
         GGMLLayer = gguf_ops.GGMLLayer
-        dequantize_tensor = gguf_dequant.dequantize_tensor
+        _native_dequantize_tensor = gguf_dequant.dequantize_tensor
         is_quantized = gguf_dequant.is_quantized
         get_orig_shape = gguf_loader.get_orig_shape
         HAS_GGUF_OPS = True
@@ -72,7 +72,11 @@ def _setup_native_gguf():
         for k in list(sys.modules.keys()):
             if k.startswith("gguf_native"):
                 del sys.modules[k]
+        HAS_GGUF_OPS = False
+        _native_dequantize_tensor = None
         return False
+
+_native_dequantize_tensor = None
 
 # --- Fallback Implementations (if ComfyUI-GGUF is missing) ---
 
@@ -333,6 +337,21 @@ def dequantize_tensor(tensor, dtype=None, dequant_dtype=None, device=None, scale
         device: Target device
         scale: Per-tensor scale for FP8 dequantization (optional)
     """
+    # If we have a native dequantize_tensor from ComfyUI-GGUF, use it with a wrapper
+    if _native_dequantize_tensor is not None:
+        # Native GGUF dequantize_tensor only takes (tensor, dtype, dequant_dtype)
+        # We handle device and subclassing here to maintain TRELLIS2 expectations
+        result = _native_dequantize_tensor(tensor, dtype=dtype, dequant_dtype=dequant_dtype)
+        
+        # Move to specified device if provided
+        if device is not None:
+            result = result.to(device)
+            
+        # CRITICAL: Ensure result is a regular torch.Tensor, not GGMLTensor
+        if not type(result) is torch.Tensor:
+            result = result.as_subclass(torch.Tensor)
+        return result
+
     # Handle nn.Parameter by extracting data
     if isinstance(tensor, torch.nn.Parameter):
         tensor = tensor.data
@@ -445,7 +464,13 @@ class GGMLLayer(torch.nn.Module):
     def is_ggml_quantized(self, *, weight=None, bias=None):
         if weight is None: weight = getattr(self, "weight", None)
         if bias is None: bias = getattr(self, "bias", None)
-        return is_quantized(weight) or is_quantized(bias)
+        # Check standard quantization attributes
+        if is_quantized(weight) or is_quantized(bias):
+            return True
+        # Check stored attributes (handles nn.Parameter stripping)
+        if hasattr(self, '_ggml_weight_type') and self._ggml_weight_type not in {None, 0, 1}:
+            return True
+        return False
 
     def get_weight(self, tensor, dtype):
         if tensor is None: return None
@@ -618,5 +643,95 @@ def load_gguf_checkpoint(path):
     
     # Apply remapping if it's a Flux-wrapped model
     state_dict = remap_gguf_state_dict(state_dict, metadata)
+    
+    # Extract latent_channels from metadata
+    if "flux.latent_channels" in metadata:
+        metadata["latent_channels"] = metadata["flux.latent_channels"]
+    elif "input_layer.weight" in state_dict:
+        # Fallback: infer from input layer shape
+        metadata["latent_channels"] = state_dict["input_layer.weight"].shape[1]
         
     return state_dict, metadata
+
+# --- Custom GGMLLayers for TRELLIS2 ---
+
+class GGMLSparseLinear(GGMLLayer):
+    def forward(self, input):
+        weight, bias = self.cast_bias_weight(input)
+        # SparseLinear in TRELLIS2 is often just a Linear wrapper
+        return torch.nn.functional.linear(input, weight, bias)
+
+class GGMLMultiHeadRMSNorm(GGMLLayer):
+    def forward(self, x):
+        weight, _ = self.cast_bias_weight(x)
+        # x: [B, L, H, D] or [B, L, C]
+        # MultiHeadRMSNorm usually has weight shape [H, D] or [C]
+        dim = x.shape[-1]
+        x_norm = x.pow(2).mean(-1, keepdim=True).add(self.eps).rsqrt()
+        return (x * x_norm) * weight
+
+class GGMLGroupNorm32(GGMLLayer):
+    def forward(self, x):
+        weight, bias = self.cast_bias_weight(x)
+        return torch.nn.functional.group_norm(x, self.num_groups, weight, bias, self.eps)
+
+class GGMLLayerNorm32(GGMLLayer):
+    def forward(self, x):
+        weight, bias = self.cast_bias_weight(x)
+        return torch.nn.functional.layer_norm(x, self.normalized_shape, weight, bias, self.eps)
+
+def convert_to_ggml(module):
+    """
+    Recursively convert a TRELLIS2 model's layers to GGMLLayers for on-the-fly dequantization.
+    """
+    if not HAS_GGUF_OPS:
+        return module
+    
+    # Skip sensitive models
+    model_class_name = module.__class__.__name__
+    if any(x in model_class_name for x in ["VAE", "Encoder", "Decoder", "Dino"]):
+        logging.info(f"[TRELLIS2] Skipping GGUF conversion for sensitive model: {model_class_name}")
+        return module
+
+    for name, child in module.named_children():
+        # Check for specific TRELLIS2 layer types
+        child_class_name = child.__class__.__name__
+        
+        new_layer = None
+        if child_class_name == "SparseLinear" or isinstance(child, torch.nn.Linear):
+            new_layer = GGMLSparseLinear()
+            # Copy attributes
+            for attr in ['in_features', 'out_features']:
+                if hasattr(child, attr): setattr(new_layer, attr, getattr(child, attr))
+        elif child_class_name in ["MultiHeadRMSNorm", "SparseMultiHeadRMSNorm"]:
+            new_layer = GGMLMultiHeadRMSNorm()
+            for attr in ['eps', 'num_heads', 'head_dim']:
+                if hasattr(child, attr): setattr(new_layer, attr, getattr(child, attr))
+        elif child_class_name == "GroupNorm32" or isinstance(child, torch.nn.GroupNorm):
+            new_layer = GGMLGroupNorm32()
+            for attr in ['num_groups', 'num_channels', 'eps']:
+                if hasattr(child, attr): setattr(new_layer, attr, getattr(child, attr))
+        elif child_class_name == "LayerNorm32" or isinstance(child, torch.nn.LayerNorm):
+            new_layer = GGMLLayerNorm32()
+            for attr in ['normalized_shape', 'eps']:
+                if hasattr(child, attr): setattr(new_layer, attr, getattr(child, attr))
+        elif isinstance(child, torch.nn.Conv2d):
+            # Use native GGMLOps.Conv2d if available
+            try:
+                from gguf_native.ops import GGMLOps
+                new_layer = GGMLOps.Conv2d(child.in_channels, child.out_channels, child.kernel_size, 
+                                          child.stride, child.padding, child.dilation, child.groups, 
+                                          child.bias is not None)
+            except:
+                pass
+
+        if new_layer is not None:
+            # Transfer weights/bias
+            if hasattr(child, 'weight'): new_layer.weight = child.weight
+            if hasattr(child, 'bias'): new_layer.bias = child.bias
+            setattr(module, name, new_layer)
+        else:
+            # Recurse
+            convert_to_ggml(child)
+            
+    return module

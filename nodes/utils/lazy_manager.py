@@ -35,6 +35,7 @@ def get_model_manager(
     vram_mode: str = "keep_loaded",
     enable_gguf: bool = False,
     gguf_quant: str = "Q8_0",
+    enable_fp8: bool = False,
 ) -> "LazyModelManager":
     """
     Get or create the global model manager.
@@ -59,15 +60,16 @@ def get_model_manager(
         elif _LAZY_MANAGER.vram_mode != vram_mode: config_changed = True; change_reason = "vram_mode"
         elif _LAZY_MANAGER.enable_gguf != enable_gguf: config_changed = True; change_reason = "enable_gguf"
         elif _LAZY_MANAGER.gguf_quant != gguf_quant: config_changed = True; change_reason = "gguf_quant"
+        elif _LAZY_MANAGER.enable_fp8 != enable_fp8: config_changed = True; change_reason = "enable_fp8"
 
     if _LAZY_MANAGER is None:
         print("[TRELLIS2-DEBUG] get_model_manager: Creating NEW LazyModelManager", file=sys.stderr)
-        _LAZY_MANAGER = LazyModelManager(model_name, resolution, attn_backend, vram_mode, enable_gguf, gguf_quant)
+        _LAZY_MANAGER = LazyModelManager(model_name, resolution, attn_backend, vram_mode, enable_gguf, gguf_quant, enable_fp8)
     elif config_changed:
         # Config changed, recreate manager
         print(f"[TRELLIS2-DEBUG] get_model_manager: Config changed ({change_reason}), recreating manager", file=sys.stderr)
         _LAZY_MANAGER.cleanup()
-        _LAZY_MANAGER = LazyModelManager(model_name, resolution, attn_backend, vram_mode, enable_gguf, gguf_quant)
+        _LAZY_MANAGER = LazyModelManager(model_name, resolution, attn_backend, vram_mode, enable_gguf, gguf_quant, enable_fp8)
     else:
         print("[TRELLIS2-DEBUG] get_model_manager: Reusing existing LazyModelManager", file=sys.stderr)
 
@@ -143,6 +145,7 @@ class LazyModelManager:
         vram_mode: str = "keep_loaded",
         enable_gguf: bool = False,
         gguf_quant: str = "Q8_0",
+        enable_fp8: bool = False,
     ):
         self.model_name = model_name
         self.resolution = resolution
@@ -150,6 +153,7 @@ class LazyModelManager:
         self.vram_mode = vram_mode
         self.enable_gguf = enable_gguf
         self.gguf_quant = gguf_quant
+        self.enable_fp8 = enable_fp8
 
         print(f"[TRELLIS2-DEBUG] LazyModelManager initialized:", file=sys.stderr)
         print(f"[TRELLIS2-DEBUG]   - model_name: {model_name}", file=sys.stderr)
@@ -157,6 +161,7 @@ class LazyModelManager:
         print(f"[TRELLIS2-DEBUG]   - vram_mode: {vram_mode}", file=sys.stderr)
         print(f"[TRELLIS2-DEBUG]   - enable_gguf: {enable_gguf}", file=sys.stderr)
         print(f"[TRELLIS2-DEBUG]   - gguf_quant: {gguf_quant}", file=sys.stderr)
+        print(f"[TRELLIS2-DEBUG]   - enable_fp8: {enable_fp8}", file=sys.stderr)
 
         # Track loaded models
         self.dinov3_model = None
@@ -230,6 +235,7 @@ class LazyModelManager:
                 enable_disk_offload=enable_disk_offload,
                 enable_gguf=self.enable_gguf,
                 gguf_quant=self.gguf_quant,
+                enable_fp8=self.enable_fp8,
             )
             self.shape_pipeline.default_pipeline_type = self.resolution
             self.shape_pipeline._device = device
@@ -273,10 +279,11 @@ class LazyModelManager:
             print(f"[TRELLIS2] Loading texture pipeline...", file=sys.stderr)
             self.texture_pipeline = Trellis2ImageTo3DPipeline.from_pretrained(
                 self.model_name,
-                models_to_load=texture_models,
+                texture_models,
                 enable_disk_offload=enable_disk_offload,
                 enable_gguf=self.enable_gguf,
                 gguf_quant=self.gguf_quant,
+                enable_fp8=self.enable_fp8,
             )
             self.texture_pipeline.default_pipeline_type = texture_resolution
             self.texture_pipeline._device = device
