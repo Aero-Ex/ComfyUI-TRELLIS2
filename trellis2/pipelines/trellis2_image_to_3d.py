@@ -502,7 +502,8 @@ class Trellis2ImageTo3DPipeline(Pipeline):
                 if isinstance(v, SparseTensor):
                     sc = v.coords[:, 1:]
                     # Scale boundaries for this SparseTensor
-                    sf = v.spatial_shape[0] / res[0]
+                    # Corrected scale ratio: target_scale / reference_scale
+                    sf = float(v.scale[0] / x.scale[0])
                     m = (
                         (sc[:, 0] >= (x_min - padding) * sf) & (sc[:, 0] < (x_max + padding) * sf) &
                         (sc[:, 1] >= (y_min - padding) * sf) & (sc[:, 1] < (y_max + padding) * sf) &
@@ -514,7 +515,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
                     cv_list = []
                     for cv in v:
                         sc = cv.coords[:, 1:]
-                        sf = cv.spatial_shape[0] / res[0]
+                        sf = float(cv.scale[0] / x.scale[0])
                         m = (
                             (sc[:, 0] >= (x_min - padding) * sf) & (sc[:, 0] < (x_max + padding) * sf) &
                             (sc[:, 1] >= (y_min - padding) * sf) & (sc[:, 1] < (y_max + padding) * sf) &
@@ -532,7 +533,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
             if isinstance(res_chunk, SparseTensor):
                 c = res_chunk.coords[:, 1:]
                 # Scale boundaries for the result
-                sf = res_chunk.spatial_shape[0] / res[0]
+                sf = float(res_chunk.scale[0] / x.scale[0])
                 mask_crop = (
                     (c[:, 0] >= x_min * sf) & (c[:, 0] < x_max * sf) &
                     (c[:, 1] >= y_min * sf) & (c[:, 1] < y_max * sf) &
@@ -550,7 +551,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
                 if isinstance(h_chunk, SparseTensor):
                     c = h_chunk.coords[:, 1:]
                     # Scale boundaries for the result
-                    sf = h_chunk.spatial_shape[0] / res[0]
+                    sf = float(h_chunk.scale[0] / x.scale[0])
                     mask_crop = (
                         (c[:, 0] >= x_min * sf) & (c[:, 0] < x_max * sf) &
                         (c[:, 1] >= y_min * sf) & (c[:, 1] < y_max * sf) &
@@ -570,7 +571,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
                 cropped_subs = []
                 for sub in subs_chunk:
                     sc = sub.coords[:, 1:]
-                    sf = sub.spatial_shape[0] / res[0]
+                    sf = float(sub.scale[0] / x.scale[0])
                     s_mask = (
                         (sc[:, 0] >= x_min * sf) & (sc[:, 0] < x_max * sf) &
                         (sc[:, 1] >= y_min * sf) & (sc[:, 1] < y_max * sf) &

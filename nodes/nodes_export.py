@@ -93,28 +93,39 @@ Parameters:
         coords = coords.to(device)
 
         # Generate GLB using o_voxel
-        glb = o_voxel.postprocess.to_glb(
-            vertices=vertices,
-            faces=faces,
-            attr_volume=attr_volume,
-            coords=coords,
-            attr_layout=voxelgrid['layout'],
-            voxel_size=voxelgrid['voxel_size'],
-            aabb=[[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]],
-            decimation_target=decimation_target,
-            texture_size=texture_size,
-            remesh=remesh,
-            remesh_pre_simplify=remesh_pre_simplify_factor,
-            remesh_tiled=tiled_simplification,
-            remesh_tiles=tiles_per_dim,
-            remesh_band=1,
-            remesh_project=0,
-            use_tqdm=True,
-        )
-
-        # Clean up GPU tensors
-        del vertices, faces, attr_volume, coords
-        torch.cuda.empty_cache()
+        # Robustly handle different versions of o_voxel library
+        import inspect
+        to_glb_fn = o_voxel.postprocess.to_glb
+        sig = inspect.signature(to_glb_fn)
+        
+        glb_kwargs = {
+            "vertices": vertices,
+            "faces": faces,
+            "attr_volume": attr_volume,
+            "coords": coords,
+            "attr_layout": voxelgrid['layout'],
+            "voxel_size": voxelgrid['voxel_size'],
+            "aabb": [[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]],
+            "decimation_target": decimation_target,
+            "texture_size": texture_size,
+            "remesh": remesh,
+            "remesh_band": 1,
+            "remesh_project": 0,
+            "use_tqdm": True,
+        }
+        
+        # New optimization parameters added in recent o-voxel versions
+        opt_params = {
+            "remesh_pre_simplify": remesh_pre_simplify_factor,
+            "remesh_tiled": tiled_simplification,
+            "remesh_tiles": tiles_per_dim,
+        }
+        
+        for param, value in opt_params.items():
+            if param in sig.parameters:
+                glb_kwargs[param] = value
+            else:
+                print(f"[TRELLIS2-WARNING] Library mismatch: o-voxel version too old for '{param}'. Memory optimizations will be skipped.")
 
         # Generate filename with timestamp
         now = datetime.now()
@@ -124,6 +135,16 @@ Parameters:
         # Save to output folder
         output_dir = folder_paths.get_output_directory()
         output_path = os.path.join(output_dir, filename)
+
+        if coords.shape[0] == 0:
+            print(f"[TRELLIS2-WARNING] No voxels generated in texture stage. Exporting mesh without PBR attributes to avoid crash.")
+            import trimesh
+            mesh = trimesh.Trimesh(vertices=vertices.cpu().numpy(), faces=faces.cpu().numpy())
+            mesh.export(output_path)
+            print(f"[TRELLIS2] GLB (untextured) exported to: {str(output_path)}")
+            return (str(output_path),)
+
+        glb = to_glb_fn(**glb_kwargs)
 
         glb.export(output_path, extension_webp=False)
 

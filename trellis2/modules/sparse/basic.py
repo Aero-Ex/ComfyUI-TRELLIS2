@@ -411,10 +411,12 @@ class SparseTensor(VarLenTensor):
             elif config.get_conv_backend() == 'spconv':
                 if coords.shape[0] == 0:
                     spatial_shape = [1, 1, 1]
-                    batch_size = 0
+                    # Use provided shape[0] if available, otherwise 0
+                    batch_size = shape[0] if shape is not None else 0
                 else:
                     spatial_shape = list(coords.max(0)[0] + 1)
-                    batch_size = spatial_shape[0]
+                    # FIX: Prioritize shape[0] even for non-empty tensors to avoid incorrect inference
+                    batch_size = shape[0] if shape is not None else spatial_shape[0]
                 self.data = self.SparseTensorData(feats.reshape(feats.shape[0], -1), coords, spatial_shape[1:], batch_size, **kwargs)
                 self.data._features = feats
             else:
@@ -482,7 +484,16 @@ class SparseTensor(VarLenTensor):
     def __cal_shape(self, feats, coords):
         shape = []
         if coords.shape[0] == 0:
-            shape.append(0)
+            # If we are empty, prioritize explicit _shape if set
+            if hasattr(self, '_shape') and self._shape is not None:
+                shape.append(self._shape[0])
+            # Otherwise try to get batch_size from backend data
+            elif config.get_conv_backend() == 'spconv' and hasattr(self, 'data') and hasattr(self.data, 'batch_size'):
+                shape.append(self.data.batch_size)
+            elif config.get_conv_backend() == 'torchsparse' and hasattr(self, 'data') and hasattr(self.data, 'batch_size'):
+                shape.append(self.data.batch_size)
+            else:
+                shape.append(0)
         else:
             shape.append(coords[:, 0].max().item() + 1)
         shape.extend([*feats.shape[1:]])
@@ -566,6 +577,10 @@ class SparseTensor(VarLenTensor):
     @property
     def device(self):
         return self.feats.device
+
+    @property
+    def scale(self) -> Tuple[Fraction, Fraction, Fraction]:
+        return self._scale
     
     @property
     def seqlen(self) -> torch.LongTensor:
@@ -698,7 +713,7 @@ class SparseTensor(VarLenTensor):
             }
         new_tensor = SparseTensor(
             new_data,
-            shape=torch.Size([self._shape[0]] + list(feats.shape[1:])) if self._shape is not None else None,
+            shape=torch.Size([self.shape[0]] + list(feats.shape[1:])),
             scale=self._scale,
             spatial_cache=self._spatial_cache
         )
@@ -838,9 +853,11 @@ def sparse_cat(inputs: List[SparseTensor], dim: int = 0) -> SparseTensor:
             start += input.shape[0]
         coords = torch.cat(coords, dim=0)
         feats = torch.cat([input.feats for input in inputs], dim=0)
+        new_shape = torch.Size([start] + list(feats.shape[1:]))
         output = SparseTensor(
             coords=coords,
             feats=feats,
+            shape=new_shape,
         )
     else:
         feats = torch.cat([input.feats for input in inputs], dim=dim)
