@@ -410,10 +410,6 @@ def run_texture_generation(
     if decimation_target > 0:
         print(f"[TRELLIS2] Simplifying textured mesh: {len(mesh.faces)} faces -> {decimation_target}", file=sys.stderr)
         mesh.simplify(decimation_target)
-    else:
-        # Default safety: still cap at a reasonable large number if user didn't specify
-        # (original code had 16M)
-        mesh.simplify(16777216)
 
     # Get PBR layout from pipeline
     pbr_layout = pipeline.pbr_attr_layout
@@ -796,8 +792,6 @@ def run_multi_image_texture_generation(
     if decimation_target > 0:
         print(f"[TRELLIS2] Simplifying multi-image textured mesh: {len(mesh.faces)} faces -> {decimation_target}", file=sys.stderr)
         mesh.simplify(decimation_target)
-    else:
-        mesh.simplify(16777216)
 
     # Get PBR layout from pipeline
     pbr_layout = pipeline.pbr_attr_layout

@@ -81,7 +81,7 @@ class Trellis2ImageToShape:
                 "shape_sampling_steps": ("INT", {"default": 12, "min": 1, "max": 50, "step": 1, "tooltip": "Sampling steps for SLat stage."}),
                 # VRAM Control
                 "max_tokens": ("INT", {"default": 49152, "min": 16384, "max": 65536, "step": 4096, "tooltip": "Limit token count (prevents OOM). Increase if mesh is cutoff."}),
-                "decimation_target": ("INT", {"default": 0, "min": 0, "max": 20000000, "step": 10000, "tooltip": "Simplify preview mesh to this face count (0=auto)."}),
+                "decimation_target": ("INT", {"default": 0, "min": 0, "max": 20000000, "step": 10000, "tooltip": "Simplify preview mesh to this face count (0=skip decimation)."}),
                 "tiled_decoding": ("BOOLEAN", {"default": True, "tooltip": "Decode in spatial chunks. Highly recommended for 8GB/12GB cards or high resolutions."}),
                 "tiled_decoding_threshold": ("INT", {"default": 10000, "min": 1024, "max": 100000, "step": 1024, "tooltip": "Minimum voxels to trigger tiling. Smaller = safer, slower."}),
             }
@@ -105,7 +105,7 @@ Parameters:
 - shape_guidance_strength: CFG scale for the Structured Latent stage. Controls how well the mesh follow the points.
 - shape_sampling_steps: Diffusion steps for the Structured Latent stage.
 - max_tokens: OOM protection. Limits the complexity of the generated shape. Increase if high-res meshes are getting 'cut off'.
-- decimation_target: If > 0, simplify the preview mesh to this face count. (0 = no simplification).
+- decimation_target: If > 0, simplify the preview mesh to this face count. (0 = skip decimation).
 - tiled_decoding: Process the final Mesh Conversion in small spatial blocks. ESSENTIAL for 8GB cards or high resolutions to avoid OOM.
 - tiled_decoding_threshold: Minimum voxel density to trigger tiling. Smaller = safer (tiling starts earlier), Larger = faster.
 """
@@ -169,7 +169,7 @@ class Trellis2ShapeToTexturedMesh:
                 "seed": ("INT", {"default": 0, "min": 0, "max": 2**31 - 1, "tooltip": "Random seed for material/texture distribution."}),
                 "tex_guidance_strength": ("FLOAT", {"default": 7.5, "min": 1.0, "max": 20.0, "step": 0.1, "tooltip": "CFG Scale for materials. Higher = more detail."}),
                 "tex_sampling_steps": ("INT", {"default": 12, "min": 1, "max": 50, "step": 1, "tooltip": "Sampling steps for texture stage."}),
-                "decimation_target": ("INT", {"default": 0, "min": 0, "max": 20000000, "step": 10000, "tooltip": "Simplify final mesh to this face count (0=auto)."}),
+                "decimation_target": ("INT", {"default": 0, "min": 0, "max": 20000000, "step": 10000, "tooltip": "Simplify final mesh to this face count (0=skip decimation)."}),
                 "pointcloud_downsample": ("INT", {"default": 10, "min": 1, "max": 100, "step": 1, "tooltip": "1/X reduction of visual dots for UI performance."}),
                 "return_pointcloud": ("BOOLEAN", {"default": True, "tooltip": "Show colorful PBR dots in preview. Turn off if browser lags."}),
                 "tiled_decoding": ("BOOLEAN", {"default": True, "tooltip": "Decode texture in chunks. Recommended for 8GB/12GB cards or high resolutions."}),
@@ -193,7 +193,7 @@ Parameters:
 - seed: Random seed. Specifically changes the texture pattern and material distribution.
 - tex_guidance_strength: CFG scale for texture generation. Higher = more vibrant/detailed materials.
 - tex_sampling_steps: Diffusion steps for texture generation.
-- decimation_target: Simplifies the final high-res mesh to this face count. 500k-1M is recommended for high detail.
+- decimation_target: Simplifies the final high-res mesh to this face count. 500k-1M is recommended for high detail. (0 = skip decimation).
 - pointcloud_downsample: factor to reduce preview pointcloud density. (e.g. 10 = show 10% of points). Helps UI performance.
 - return_pointcloud: Toggle the visual 3D dots in the UI. Disable if your browser is lagging.
 - tiled_decoding: Process the texture conversion in spatial blocks. ESSENTIAL for high resolutions to avoid OOM.
