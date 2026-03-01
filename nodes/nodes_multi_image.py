@@ -168,7 +168,7 @@ class Trellis2MultiImageToTexturedMesh:
                 "seed": ("INT", {"default": 0, "min": 0, "max": 2**31 - 1, "tooltip": "Random seed for material distribution."}),
                 "tex_guidance_strength": ("FLOAT", {"default": 7.5, "min": 1.0, "max": 20.0, "step": 0.1, "tooltip": "CFG Scale for materials."}),
                 "tex_sampling_steps": ("INT", {"default": 12, "min": 1, "max": 50, "step": 1, "tooltip": "Sampling steps for texture stage."}),
-                "decimation_target": ("INT", {"default": 0, "min": 0, "max": 20000000, "step": 10000, "tooltip": "Simplify final mesh to this face count (0=auto)."}),
+                "decimation_target": ("INT", {"default": 0, "min": 0, "max": 20000000, "step": 10000, "tooltip": "Simplify final mesh to this face count (0=skip decimation)."}),
                 "tiled_decoding": ("BOOLEAN", {"default": True, "tooltip": "Decode texture in chunks. Recommended for 8GB/12GB cards or high resolutions."}),
                 "tiled_decoding_threshold": ("INT", {"default": 10000, "min": 1024, "max": 100000, "step": 1024, "tooltip": "Tiling start point. Smaller = safer, slower."}),
             }
@@ -190,6 +190,7 @@ Parameters:
     * multidiffusion: High-quality multi-view averaging.
 - seed: Random seed for texture variation.
 - tex_*: Texture sampling settings.
+- decimation_target: Simplifies the final mesh to this face count. 500k-1M is recommended for high detail. (0 = skip decimation).
 - tiled_decoding: ESSENTIAL for high resolutions to avoid VRAM crashes.
 - tiled_decoding_threshold: Density limit for tiling.
 """
